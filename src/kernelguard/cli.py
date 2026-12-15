@@ -1,0 +1,63 @@
+"""Command-line interface for KernelGuard."""
+
+import argparse
+import platform
+import sys
+
+from kernelguard import __version__
+
+
+def create_parser() -> argparse.ArgumentParser:
+    """Create and configure the KernelGuard argument parser."""
+    parser = argparse.ArgumentParser(
+        prog="kernelguard",
+        description="KernelGuard runtime security sandbox.",
+    )
+
+    parser.add_argument(
+        "--version",
+        action="version",
+        version=f"%(prog)s {__version__}",
+    )
+
+    subparsers = parser.add_subparsers(
+        dest="command",
+        help="Available commands",
+    )
+
+    subparsers.add_parser(
+        "status",
+        help="Display the current project foundation status.",
+    )
+
+    return parser
+
+
+def show_status() -> None:
+    """Display honest information about the current implementation."""
+    print("KernelGuard project status")
+    print("==========================")
+    print(f"Version: {__version__}")
+    print(f"Operating system: {platform.system()}")
+    print(f"Python version: {platform.python_version()}")
+    print("Python package: available")
+    print("Command-line interface: available")
+    print("eBPF event monitoring: not implemented yet")
+    print("Security enforcement: not implemented yet")
+
+
+def main(argv: list[str] | None = None) -> int:
+    """Run the command-line interface."""
+    parser = create_parser()
+    args = parser.parse_args(argv)
+
+    if args.command == "status":
+        show_status()
+        return 0
+
+    parser.print_help()
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())
