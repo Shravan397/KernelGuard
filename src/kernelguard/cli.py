@@ -1,3 +1,4 @@
+
 """Command-line interface for KernelGuard."""
 
 import argparse
@@ -5,6 +6,7 @@ import platform
 import sys
 
 from kernelguard import __version__
+from kernelguard.diagnostics import collect_diagnostics, format_diagnostics
 
 
 def create_parser() -> argparse.ArgumentParser:
@@ -30,6 +32,11 @@ def create_parser() -> argparse.ArgumentParser:
         help="Display the current project foundation status.",
     )
 
+    subparsers.add_parser(
+        "doctor",
+        help="Inspect Linux kernel capabilities for KernelGuard.",
+    )
+
     return parser
 
 
@@ -46,6 +53,12 @@ def show_status() -> None:
     print("Security enforcement: not implemented yet")
 
 
+def show_doctor() -> None:
+    """Display read-only Linux kernel capability diagnostics."""
+    results = collect_diagnostics()
+    print(format_diagnostics(results))
+
+
 def main(argv: list[str] | None = None) -> int:
     """Run the command-line interface."""
     parser = create_parser()
@@ -53,6 +66,10 @@ def main(argv: list[str] | None = None) -> int:
 
     if args.command == "status":
         show_status()
+        return 0
+
+    if args.command == "doctor":
+        show_doctor()
         return 0
 
     parser.print_help()

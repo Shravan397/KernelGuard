@@ -48,3 +48,23 @@ def test_main_without_command_displays_help(capsys) -> None:
     assert result == 0
     assert "usage:" in captured.out
     assert "status" in captured.out
+def test_parser_accepts_doctor_command() -> None:
+    """The parser recognizes the doctor command."""
+    parser = create_parser()
+    args = parser.parse_args(["doctor"])
+
+    assert args.command == "doctor"
+
+
+def test_doctor_command_displays_capabilities(capsys) -> None:
+    """The doctor command displays capability diagnostics."""
+    result = main(["doctor"])
+
+    captured = capsys.readouterr()
+
+    assert result == 0
+    assert "KernelGuard kernel capability diagnostics" in captured.out
+    assert "Available:" in captured.out
+    assert "Unavailable:" in captured.out
+    assert "Unknown:" in captured.out
+    assert "do not verify" in captured.out
