@@ -183,22 +183,48 @@ def test_context_manager_stops_and_cleans_up() -> None:
     os.geteuid() != 0 if hasattr(os, "geteuid") else True,
     reason="Real eBPF tracepoint attachment requires root or CAP_BPF/CAP_PERFMON.",
 )
-def test_real_linux_execve_capture() -> None:
+def test_real_linux_execve_capture(tmp_path: Path) -> None:
     captured: list[KernelEvent] = []
-    target_bin = Path("/bin/true")
-    if not target_bin.exists():
-        target_bin = Path("/usr/bin/true")
+
+    source_bin = Path("/bin/true")
+    if not source_bin.exists():
+        source_bin = Path("/usr/bin/true")
+
+    target_bin = tmp_path / "kernelguard-execve-probe"
+    target_bin.symlink_to(source_bin)
+
+    expected_target = str(target_bin)
 
     with ProcessExecMonitor(on_event=captured.append) as monitor:
-        subprocess.run([str(target_bin)], check=True)
+        process = subprocess.Popen([expected_target])
+
         deadline = time.monotonic() + 3.0
         while time.monotonic() < deadline and not any(
-            "true" in ev.target or ev.comm == "true" for ev in captured
+            event.target == expected_target for event in captured
         ):
             monitor.poll(timeout_ms=100)
 
-    assert any(
-        ev.event_type is EventType.PROCESS_EXEC
-        and ("true" in ev.target or ev.comm == "true")
-        for ev in captured
-    ), f"Did not capture execve for {target_bin}; got {len(captured)} events."
+        return_code = process.wait(timeout=3.0)
+
+    assert return_code == 0, "The target executable did not exit successfully."
+
+    matching_events = [
+        event for event in captured
+        if event.target == expected_target
+    ]
+
+    assert matching_events, (
+        f"No execve event captured for {expected_target}; "
+        f"received {len(captured)} events."
+    )
+
+    event = matching_events[0]
+
+    assert event.event_type is EventType.PROCESS_EXEC
+    assert event.source is EventSource.TRACEPOINT
+    assert event.disposition is EventDisposition.OBSERVED
+    assert event.pid > 0
+    assert event.tgid > 0
+    assert event.uid >= 0
+    assert event.gid >= 0
+    assert event.timestamp.tzinfo is not None
