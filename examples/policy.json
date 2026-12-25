@@ -1,0 +1,8 @@
+{
+  "name": "kernelguard-local-observation",
+  "version": 1,
+  "default_action": "audit",
+  "process_rules": [],
+  "network_rules": [],
+  "filesystem_rules": []
+}
