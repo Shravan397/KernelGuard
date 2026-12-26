@@ -2,518 +2,446 @@
 
 **eBPF-Powered Runtime Security Sandbox**
 
-KernelGuard is a Linux-focused runtime security project intended to monitor and apply selected restrictions to untrusted Python workloads. It combines Python orchestration, C/eBPF programs, Linux process facilities, and explicit security policies.
+KernelGuard is a Linux-focused runtime security project that monitors selected kernel events and evaluates them against configurable security policies. It combines Python orchestration, C/eBPF monitoring programs, structured security events, and a policy evaluation engine.
 
-> **Current status:** Repository and environment preparation are complete. Application implementation has not started. This document distinguishes verified environment tests from planned project features.
+> **Current status:** Process execution monitoring, event decoding, process policy evaluation, and CLI runtime integration are implemented. Network monitoring is under development. Kernel-level security enforcement, filesystem monitoring, and complete workload isolation are not yet implemented.
 
-## Table of contents
+## Table of Contents
 
-- [Overview](#overview)
-- [Problem statement](#problem-statement)
-- [Goals and scope](#goals-and-scope)
-- [Architecture](#architecture)
-- [Monitoring and enforcement](#monitoring-and-enforcement)
-- [Environment setup](#environment-setup)
-- [Verified environment results](#verified-environment-results)
-- [Known platform constraints](#known-platform-constraints)
-- [Planned repository layout](#planned-repository-layout)
-- [Development workflow](#development-workflow)
-- [Implementation roadmap](#implementation-roadmap)
-- [Testing strategy](#testing-strategy)
-- [Security principles](#security-principles)
-- [Troubleshooting](#troubleshooting)
-- [Current status](#current-status)
+- Overview
+- Features and Current Implementation
+- Architecture
+- Installation and Environment
+- CLI Usage
+- Policy Configuration
+- Process Monitoring
+- Policy Evaluation
+- Security Model and Limitations
+- Testing
+- Repository Structure
+- Development Workflow
+- Roadmap
 
 ## Overview
 
-KernelGuard aims to provide a controlled execution workflow for Python scripts that should not be trusted by default. The system is planned to observe selected kernel events, associate activity with a target workload, evaluate configured policy, and apply restrictions only through mechanisms supported by the running Linux kernel.
+Running an untrusted Python script directly on a workstation can expose local files, network resources, and other processes to unintended activity.
 
-Planned technology areas:
+KernelGuard aims to provide a foundation for monitoring such workloads, evaluating their behaviour against explicit policies, and eventually applying supported kernel-level restrictions.
 
-- Python for orchestration, policy handling, process lifecycle, and the CLI.
-- C and eBPF for kernel-side event observation and supported enforcement hooks.
-- libbpf and CO-RE for loading eBPF objects where suitable kernel BTF is available.
-- Linux process and cgroup facilities for workload scoping.
-- JSON for readable security policy configuration.
-- pytest and platform integration tests for validation.
+The project distinguishes three separate operations:
 
-The design separates observing an operation from preventing an operation. This distinction is fundamental to the security model.
+1. **Observation:** Detecting activity through kernel events.
+2. **Policy evaluation:** Determining whether an observed event matches configured rules.
+3. **Enforcement:** Actually preventing an operation through a supported kernel mechanism.
 
-## Problem statement
+These operations must never be treated as equivalent.
 
-Executing an unknown Python script directly on a workstation can expose local files, network resources, and other processes to unintended activity. A useful runtime sandbox needs more than a log of system calls: it needs a workload boundary, explicit policy, reliable event attribution, and enforcement mechanisms whose behaviour is understood.
+## Features and Current Implementation
 
-KernelGuard is intended to address selected risks by building a Linux-based runtime monitor and restriction layer for:
-
-1. Process execution attempts.
-2. Outbound network connection attempts.
-3. Filesystem write-related activity.
-4. Policy decisions and security alerts.
-5. Workload startup, monitoring, and cleanup.
-
-The initial scope is narrower than a general-purpose virtual machine or container runtime. Security guarantees will be documented according to the hooks and isolation facilities actually implemented and tested.
-
-## Goals and scope
-
-### Goals
-
-- Provide a CLI workflow for launching a Python workload under KernelGuard.
-- Monitor selected process, network, and filesystem-related events.
-- Associate events with the intended workload.
-- Load and validate a JSON policy before launching a workload.
-- Support network and filesystem restrictions where suitable enforcement mechanisms are available.
-- Keep the controller, eBPF programs, and policy engine modular.
-- Report unsupported kernel capabilities instead of silently weakening security.
-- Clean up child processes, cgroup state, BPF links, and other resources.
-- Document installation, usage, compatibility, and reproducible tests.
-
-### In scope
-
-- Linux runtime monitoring for selected event classes.
-- Python process orchestration and a command-line interface.
-- Policy parsing, validation, and decision logic.
-- eBPF programs built for capabilities available on the target kernel.
-- Workload scoping and lifecycle management.
-- Explicit enforcement integrations with allowed/denied behaviour tests.
-- Structured logs and actionable alerts.
-
-### Non-goals for the initial version
-
-- Replacing a virtual machine or hardened container runtime.
-- Claiming that every Linux syscall or kernel operation is monitored.
-- Claiming universal filesystem protection from a single write tracepoint.
-- Claiming tracepoints or ordinary kprobes can deny syscalls simply by returning an error from a BPF program.
-- Guaranteeing protection against kernel vulnerabilities, malicious kernel modules, or a compromised host.
-- Claiming production certification or complete malware/ransomware prevention.
+| Component | Current status |
+|---|---|
+| Python package foundation | Implemented |
+| Policy models and validation | Implemented |
+| Security event models | Implemented |
+| JSON event serialization | Implemented |
+| Linux kernel capability diagnostics | Implemented |
+| BCC-based process execution monitor | Implemented |
+| Real execve event capture | Verified |
+| Process policy evaluation | Implemented |
+| Process monitoring runtime | Implemented |
+| CLI status and doctor commands | Implemented |
+| CLI process monitoring command | Implemented |
+| Network connection monitoring | Under development |
+| Filesystem event monitoring | Not implemented |
+| Kernel-level network blocking | Not implemented |
+| Kernel-level filesystem blocking | Not implemented |
+| Complete workload isolation | Not implemented |
+| Full sandbox launcher and lifecycle | Not implemented |
 
 ## Architecture
 
-The components below describe the intended design. They are not a claim that these modules already exist.
+KernelGuard is organized into separate components.
 
-### 1. Command-line interface
+### 1. CLI
 
-The CLI will accept a target Python script, optional arguments, and a policy selection. It will validate inputs, report capability checks, and coordinate the workload lifecycle.
+The command-line interface provides:
 
-Illustrative future command:
+- Project status information.
+- Linux kernel capability diagnostics.
+- Process monitoring using a supplied policy.
+- Structured event and policy-decision output.
 
-```bash
-kernelguard run examples/untrusted.py --policy policies/restricted.json
-```
+### 2. Python policy engine
 
-This command is a proposal only; it is not implemented yet.
+The policy engine validates policy configuration and evaluates supported security events.
 
-### 2. Python controller
+Current process policy behaviour:
 
-The controller is expected to:
+- Matches the requested executable path against configured process rules.
+- Uses the first matching rule in declaration order.
+- Uses the configured default action when no rule matches.
+- Produces a structured policy decision with a reason.
 
-- Check required kernel and userspace capabilities.
-- Parse and validate policy configuration.
-- Create and supervise the target process.
-- Establish workload scope before untrusted code begins.
-- Load and attach required BPF programs.
-- Receive and decode kernel events.
-- Apply policy through selected enforcement integrations.
-- Handle signals, failures, and cleanup.
+Network and filesystem event policy evaluation are not yet implemented.
 
 ### 3. eBPF monitoring layer
 
-The eBPF layer is planned to observe selected kernel events, including process execution, TCP connection activity, and filesystem write-related activity.
+The process monitor uses BCC to load and attach a C/eBPF program to:
 
-The attachment type will be selected per event and kernel capability. Tracepoints and kprobes are useful observation mechanisms, but their presence alone does not provide a general syscall-denial mechanism.
+`syscalls:sys_enter_execve`
 
-### 4. Policy engine
+The program observes process execution attempts and transfers event information to Python through a perf event buffer.
 
-The policy engine will validate policy structure and evaluate normalized event data against configured rules. It should be testable without loading eBPF programs.
+The Python monitor decodes these events into KernelGuard security event objects.
 
-Potential policy fields include:
+### 4. Runtime integration
 
-- A default decision.
-- Network allowlists or denylists.
-- Filesystem path rules.
-- Monitoring and alert preferences.
-- Explicit behaviour for unavailable enforcement features.
+The process runtime connects:
 
-The final schema will be documented with its validator and examples when implemented.
+- The process execution monitor.
+- Event decoding.
+- The policy evaluation engine.
+- Structured event and decision reporting.
 
-### 5. Workload isolation and lifecycle
+The runtime currently supports process execution events.
 
-The project will investigate cgroups and other Linux process-scoping facilities. The controller must not assume that a cgroup hierarchy is writable merely because a cgroup filesystem is mounted.
+### 5. Future enforcement layer
 
-The target process should enter its intended scope before untrusted code executes. Cleanup must be safe on normal exit, error exit, and interruption.
+Future work will investigate appropriate Linux enforcement mechanisms, including supported cgroup BPF attachments and BPF LSM where available.
 
-### 6. Event reporting
+A monitoring tracepoint alone cannot provide general syscall-denial behaviour.
 
-Events should use a consistent representation containing, where available:
+## Installation and Environment
 
-- Event type.
-- Process and thread identifiers.
-- Process command name.
-- Relevant resource information.
-- Timestamp or monotonic time.
-- Policy decision and reason, when applicable.
+### Development environment
 
-The reporting layer must distinguish observed activity, a policy decision, and an operation actually denied by the kernel.
+The verified development environment includes:
 
-## Monitoring and enforcement
+- Windows with WSL2.
+- Ubuntu 24.04.5 LTS.
+- WSL kernel `5.15.167.4-microsoft-standard-WSL2`.
+- Python 3.12.3 in the WSL development environment.
+- BCC and its Python bindings.
+- pytest.
+- Ruff.
 
-KernelGuard will maintain separate paths for visibility and control.
+BCC requires kernel build headers compatible with the running kernel. The tested WSL environment required preparation of matching kernel headers before BCC compilation and attachment succeeded.
 
-| Concern | Intended approach | Qualification |
-|---|---|---|
-| Process execution visibility | eBPF tracepoint or another supported hook | Observation does not itself deny execution |
-| Network visibility | eBPF network or syscall-related hook | Coverage depends on the selected hook |
-| Network restriction | Supported cgroup or other kernel enforcement attachment | Must be tested on the target hierarchy |
-| Filesystem write visibility | Suitable tracepoint, kprobe, or other observation source | A write event is not universal filesystem mediation |
-| Filesystem restriction | BPF LSM or another explicitly selected Linux facility | Availability must be checked at runtime |
-| Workload association | Process identity plus an available isolation boundary | PID filtering alone is not complete isolation |
+### Activate the WSL development environment
 
-A policy decision is not proof of enforcement. KernelGuard will report an operation as blocked only when a tested enforcement mechanism has actually rejected it.
-
-## Environment setup
-
-The initial development environment is Ubuntu 24.04.5 LTS running under WSL2 on Windows. The observed WSL kernel during preparation was:
-
-```text
-5.15.167.4-microsoft-standard-WSL2
-```
-
-The following userspace tools and libraries were installed:
-
-- GCC and the standard build toolchain.
-- Clang and LLVM with a BPF compilation target.
-- libbpf development headers and library.
-- libelf development headers and library.
-- pkg-config.
-- Python development headers, venv, and pip.
-- BCC tools and Python bindings.
-- bpftool (a versioned Ubuntu package binary was used for inspection).
-
-Reference installation command for a similar Ubuntu environment:
+From Ubuntu WSL:
 
 ```bash
-sudo apt update
-sudo apt install -y \
-    build-essential clang llvm \
-    linux-tools-common \
-    libbpf-dev libelf-dev pkg-config \
-    python3-dev python3-venv python3-pip \
-    bpfcc-tools python3-bpfcc
+cd "/mnt/c/D Drive/KernelGuard"
+source ~/.venvs/kernelguard-bcc/bin/activate
 ```
 
-Package availability and versions differ between Ubuntu releases and kernel builds. This is a setup reference, not a guarantee that every package is required on every host.
+Check the available commands:
 
-## Verified environment results
-
-The following checks were actually performed during the initial environment-preparation session.
-
-### Toolchain and BTF
-
-- Ubuntu 24.04.5 LTS was installed in WSL2.
-- Clang exposed BPF, bpfeb, and bpfel compilation targets.
-- The running kernel exposed `/sys/kernel/btf/vmlinux`.
-- A CO-RE header was generated from the running kernel BTF data.
-- libbpf headers and libraries were available to the C compiler.
-
-### CO-RE compilation
-
-A minimal tracepoint program was compiled into an eBPF ELF object. The object was identified as a 64-bit little-endian relocatable eBPF ELF file with debug information.
-
-The temporary program used `syscalls:sys_enter_execve` and did not modify or deny the observed operation.
-
-### Kernel loading and attachment
-
-A small libbpf loader was compiled and executed with elevated privileges. The observed test sequence completed successfully:
-
-1. The loader opened the eBPF object.
-2. The kernel accepted the program.
-3. The program attached to `syscalls:sys_enter_execve`.
-4. A harmless `/usr/bin/true` process was executed while the attachment was active.
-5. The BPF link was detached.
-6. The object was closed and resources were cleaned up.
-7. The loader exited with status zero.
-
-This verifies basic eBPF object loading and tracepoint attachment in the tested WSL environment. The program was intentionally a no-op. This test did **not** verify event transport, event decoding, policy decisions, process isolation, or active blocking.
-
-### Repository and branch preparation
-
-- GitHub repository: `Shravan397/KernelGuard`.
-- Development branch: `shravan-work`.
-- Stable/default branch: `main`.
-- Active development is intended to take place on `shravan-work`.
-- Changes intended for the stable branch should follow the agreed pull-request workflow.
-
-## Known platform constraints
-
-The current WSL2 kernel has limitations that affect the design. These findings apply to the inspected environment and must be rechecked on other target machines.
-
-### BPF LSM is unavailable
-
-The inspected kernel configuration reported:
-
-```text
-# CONFIG_BPF_LSM is not set
+```bash
+python --version
+pytest --version
+ruff --version
 ```
 
-The BPF LSM program type was also reported unavailable by the feature probe. Therefore, BPF LSM-based filesystem enforcement cannot be assumed to work in this environment.
+### Install the project
 
-### cgroup v2 is present but not validated for this project
+From the repository root:
 
-A cgroup v2 filesystem was observed at:
-
-```text
-/sys/fs/cgroup/unified
+```bash
+python -m pip install -e .
 ```
 
-However, its `cgroup.controllers` file was empty, and the normal user could not write to the hierarchy root during the initial inspection. Root-level creation of a temporary cgroup and attachment of a cgroup BPF program have not yet been verified.
+For development dependencies:
 
-A mounted cgroup v2 filesystem is not proof that the required controllers or BPF attachment operations are usable.
+```bash
+python -m pip install -e ".[dev]"
+```
 
-### BCC compilation encountered a header limitation
+The exact optional dependency group should match the current `pyproject.toml`.
 
-A minimal BCC compilation attempt could not find matching kernel headers or the kernel headers helper module for the running WSL kernel. This is why CO-RE with libbpf was explored and successfully used for the basic tracepoint test.
+## CLI Usage
 
-This does not mean BCC is universally unusable; it means the tested BCC compilation path was not ready in this WSL environment.
+KernelGuard exposes the following CLI commands.
 
-### Privileges
+### Check project status
 
-The feature probe indicated that the BPF syscall is restricted to privileged users in this environment. The successful loader test was run with `sudo`.
+```bash
+kernelguard status
+```
 
-A privileged loader increases the impact of mistakes. KernelGuard must validate inputs, minimize privileged operations, and keep untrusted Python code out of the controller's privilege context.
+Displays the current implementation and platform status.
 
-## Planned repository layout
+### Inspect Linux capabilities
 
-The following is a target structure. Directories and files will be added as responsibilities are implemented and tested.
+```bash
+kernelguard doctor
+```
+
+Checks relevant Linux kernel capabilities and reports available, unavailable, or unknown features.
+
+### Start process monitoring
+
+```bash
+sudo "$(which kernelguard)" monitor \
+  --policy "/mnt/c/D Drive/KernelGuard/examples/policy.json"
+```
+
+The monitoring command requires suitable Linux privileges and BCC/kernel support.
+
+The optional polling timeout can be specified using:
+
+```bash
+--poll-timeout-ms 100
+```
+
+Use the policy file present in the repository and adjust the path if your checkout differs.
+
+## Policy Configuration
+
+KernelGuard uses structured policy models.
+
+The policy model currently includes:
+
+- Policy name and version.
+- Default action.
+- Process rules.
+- Network rules.
+- Filesystem rules.
+
+Supported policy actions:
+
+- `allow`
+- `deny`
+- `alert`
+- `audit`
+
+The current policy evaluation engine implements process execution rules only.
+
+Network and filesystem policy models are foundations for future implementation; their presence does not mean those operations are currently controlled.
+
+## Process Monitoring
+
+The process monitor observes execution attempts using the Linux execve syscall entry tracepoint.
+
+The event pipeline is:
+
+1. The kernel receives an execve syscall attempt.
+2. The eBPF program collects event information.
+3. The event is transferred through a perf buffer.
+4. Python receives and decodes the event.
+5. KernelGuard creates a structured process event.
+6. The policy engine evaluates the event.
+7. The CLI reports the event and decision.
+
+### Important event attribution detail
+
+At `sys_enter_execve`, the process command name may still represent the calling process rather than the executable being requested.
+
+For that reason, KernelGuard distinguishes the process command name from the requested executable target.
+
+An execve entry event represents an execution attempt. It does not prove that the requested executable successfully started.
+
+## Policy Evaluation
+
+The current process policy engine uses exact executable-path matching.
+
+Rules are evaluated in their declared order.
+
+When a matching rule is found, its configured action is returned. If no rule matches, the policy's default action is used.
+
+A policy decision is a logical result produced by the Python engine. It does not automatically change the result of the underlying kernel operation.
+
+## Security Model and Limitations
+
+KernelGuard is an evolving security research and engineering project. It is not currently a complete production sandbox.
+
+### Observation is not enforcement
+
+The process monitor observes syscall entry events. It does not block execution.
+
+The current CLI explicitly reports:
+
+`"enforcement": "not_applied"`
+
+### Network monitoring
+
+Network connection monitoring is being developed separately. Its event coverage and protocol classification must be verified before it is considered complete.
+
+### Filesystem monitoring
+
+Filesystem write monitoring has not yet been implemented.
+
+### Workload isolation
+
+A complete workload launcher, cgroup lifecycle, and process isolation boundary are not yet implemented.
+
+### Kernel compatibility
+
+Available eBPF program types, attachment mechanisms, BTF, cgroup controllers, and privileges vary between Linux environments.
+
+KernelGuard must report unavailable capabilities rather than silently treating unsupported security controls as active.
+
+### Privilege separation
+
+The monitoring controller may require elevated privileges. Untrusted workloads must not inherit controller privileges.
+
+## Testing
+
+Run the Python test suite:
+
+```bash
+python -m pytest -q
+```
+
+Run Ruff:
+
+```bash
+ruff check .
+```
+
+Check patch whitespace:
+
+```bash
+git diff --check
+```
+
+Kernel-dependent integration tests must be run on an environment that supports the required BPF functionality.
+
+A passing unit-test suite does not prove that kernel-level enforcement works.
+
+### Recorded verification
+
+The last recorded full test run following process runtime and CLI integration reported:
+
+- 196 tests passed.
+- 1 test skipped.
+- Ruff checks passed.
+- Git diff whitespace checks passed.
+- Real process execution events were captured through the WSL kernel using BCC.
+
+These are recorded results, not a claim that every future checkout or environment will produce identical results.
+
+## Repository Structure
 
 ```text
 KernelGuard/
 ├── README.md
 ├── pyproject.toml
-├── policies/
-│   └── examples/
+├── examples/
+│   └── policy.json
+├── ebpf/
+│   └── process/
+│       └── exec_monitor.c
 ├── src/
 │   └── kernelguard/
-│       ├── __init__.py
-│       ├── cli/
-│       ├── controller/
-│       ├── policy/
-│       ├── runtime/
+│       ├── cli.py
+│       ├── diagnostics.py
 │       ├── events/
-│       └── enforcement/
-├── ebpf/
-│   ├── include/
-│   ├── process/
-│   ├── network/
-│   └── filesystem/
+│       │   ├── models.py
+│       │   └── serializer.py
+│       ├── monitoring/
+│       │   └── process.py
+│       ├── policy/
+│       │   ├── models.py
+│       │   ├── validator.py
+│       │   └── engine.py
+│       └── runtime/
+│           └── monitor.py
 ├── tests/
-│   ├── unit/
-│   ├── integration/
-│   └── platform/
-├── scripts/
 └── docs/
+    ├── ARCHITECTURE.md
+    └── PROJECT_STATUS.md
 ```
 
-This is a proposed organization, not a claim that these modules currently exist.
+This layout highlights the main implemented components. Additional files and tests exist in the repository.
 
-## Development workflow
+## Development Workflow
 
-### Branch rules
+### Branches
 
-- Use `shravan-work` for active development.
-- Keep `main` as the stable branch.
-- Do not develop directly on `main`.
-- Inspect the working tree and current branch before making changes.
-- Keep commits focused and use descriptive commit messages.
-- Review the diff before committing.
-- Do not force-push or rewrite shared branch history during routine work.
+- `main` is the stable branch.
+- `shravan-work` is the active development branch.
+- Feature work should be committed to the development branch.
+- Changes should be reviewed before integration into `main`.
 
-### Local checkout
-
-Example commands for a fresh checkout:
+### Before committing
 
 ```bash
-git clone --branch shravan-work \
-    https://github.com/Shravan397/KernelGuard.git
-cd KernelGuard
 git status --short --branch
+git diff --check
+python -m pytest -q
+ruff check .
+git diff
 ```
 
-### Change verification
+Use focused commits with descriptive messages.
 
-Before a change is committed:
+Avoid rewriting shared branch history or force-pushing.
 
-1. Review the complete diff.
-2. Run relevant formatting and static checks.
-3. Run relevant unit tests.
-4. Run platform integration tests only when the required kernel capability is present.
-5. Record skipped tests and the reason they were skipped.
-6. Confirm documentation matches implemented behaviour.
+## Roadmap
 
-## Implementation roadmap
+### Phase 1 — Foundation
 
-The following phases are a development plan. None should be considered complete merely because the environment can compile and attach a no-op BPF program.
+- [x] Python package foundation.
+- [x] Policy models and validation.
+- [x] Security event models.
+- [x] JSON serialization.
+- [x] Linux capability diagnostics.
 
-### Phase 1 — Project foundation
+### Phase 2 — Process monitoring
 
-- Establish Python package metadata and supported Python versions.
-- Define CLI entry points and configuration locations.
-- Design a versioned JSON policy schema.
-- Add policy parsing and validation tests.
-- Define shared event and result models.
-- Establish linting, formatting, and test configuration.
+- [x] BCC process execution monitor.
+- [x] eBPF execve tracepoint attachment.
+- [x] Python event decoding.
+- [x] Process policy evaluation.
+- [x] Runtime integration.
+- [x] CLI monitoring workflow.
+- [x] Real kernel event verification.
 
-### Phase 2 — Monitoring foundation
+### Phase 3 — Network monitoring
 
-- Implement the BPF object build workflow.
-- Add a libbpf-based loading and attachment layer.
-- Implement process execution event capture.
-- Add a reliable event transport mechanism.
-- Decode events in Python and test event attribution.
-- Handle attachment failures and cleanup.
+- [ ] Complete network monitor review.
+- [ ] Verify IPv4 and IPv6 event handling.
+- [ ] Verify protocol classification.
+- [ ] Test real kernel event delivery.
+- [ ] Integrate verified events into the runtime.
 
-### Phase 3 — Network and filesystem visibility
+### Phase 4 — Filesystem monitoring
 
-- Add a network event source with documented coverage.
-- Add filesystem write-related monitoring.
-- Normalize kernel events into shared Python models.
-- Test event filtering and target workload association.
-- Measure overhead using a reproducible workload.
+- [ ] Select appropriate monitoring hooks.
+- [ ] Implement filesystem event capture.
+- [ ] Normalize filesystem events.
+- [ ] Verify event attribution.
 
-### Phase 4 — Workload scoping
+### Phase 5 — Enforcement and isolation
 
-- Inspect the available cgroup hierarchy at runtime.
-- Verify cgroup creation and process placement.
-- Verify the required BPF attachment type independently.
-- Implement safe process lifecycle and cleanup.
-- Provide a clear fallback or refuse secure mode when required isolation is unavailable.
+- [ ] Identify supported kernel enforcement mechanisms.
+- [ ] Implement and test network restrictions.
+- [ ] Investigate filesystem enforcement.
+- [ ] Implement workload scoping.
+- [ ] Build safe process lifecycle and cleanup.
+- [ ] Verify actual allowed and denied operations.
 
-### Phase 5 — Policy enforcement
+### Phase 6 — Integration and delivery
 
-- Select enforcement mechanisms supported by the target kernel.
-- Implement network restrictions and test allowed and denied cases.
-- Select and implement a supported filesystem restriction mechanism.
-- Ensure unsupported enforcement requests fail clearly.
-- Verify that observed denials correspond to actual kernel enforcement.
+- [ ] Integrate all verified components.
+- [ ] Add end-to-end tests.
+- [ ] Measure monitoring overhead.
+- [ ] Complete installation and usage documentation.
+- [ ] Perform final security and repository audits.
 
-### Phase 6 — Integration and hardening
+## Security Principles
 
-- Connect CLI, controller, event pipeline, policy engine, and enforcement.
-- Test normal exit, errors, signals, and cleanup.
-- Test malformed policies and invalid target paths.
-- Review privilege boundaries and input handling.
-- Document kernel and distribution compatibility.
+1. Observation must never be confused with enforcement.
+2. Policy decisions must be explicit and auditable.
+3. Unsupported kernel features must be reported.
+4. Untrusted workloads must not execute with controller privileges.
+5. Resource cleanup must be handled on success, failure, and interruption.
+6. Monitoring coverage and limitations must be documented.
+7. Security claims must be supported by reproducible tests.
+8. A demonstration must never be presented as proof of complete isolation.
 
-### Phase 7 — Delivery
+---
 
-- Complete installation and usage documentation.
-- Add reproducible test and demonstration instructions.
-- Record performance methodology and measured results.
-- Perform a final repository and security review.
-- Publish only claims supported by tests and platform evidence.
-
-## Testing strategy
-
-Testing will be layered so portable logic can be validated independently from kernel-specific integration.
-
-### Unit tests
-
-Planned unit coverage includes:
-
-- Policy schema validation.
-- Allowlist and denylist matching.
-- Path normalization and policy edge cases.
-- Event decoding and normalization.
-- CLI argument validation.
-- Error reporting and cleanup decisions.
-
-### Integration tests
-
-Where the host kernel supports the required feature, integration tests will cover:
-
-- BPF object opening and loading.
-- Program attachment and detachment.
-- Event generation and delivery.
-- Workload filtering.
-- Policy-to-enforcement integration.
-- Allowed and denied network operations.
-- Filesystem restrictions using the selected enforcement mechanism.
-
-### Platform tests
-
-Kernel-dependent tests must report why they are skipped when a feature is absent. A passing Python unit-test suite must not be presented as proof that kernel enforcement works.
-
-### Performance tests
-
-The project intends to measure monitoring overhead against a baseline. Any latency target, including a sub-millisecond target, must be supported by repeatable measurements stating the workload, kernel, hardware, sample count, and calculation method.
-
-## Security principles
-
-1. **Observation is not enforcement.** A tracepoint event does not automatically prevent the operation.
-2. **A PID filter is not a complete sandbox.** Workload identity and lifecycle must be handled carefully.
-3. **Capability detection is mandatory.** Check program types, attach points, privileges, BTF, and cgroup availability before enabling a feature.
-4. **Fail closed for requested security controls.** If a requested restriction cannot be installed, do not silently run as though it were active.
-5. **Keep untrusted code unprivileged.** The controller should perform only the privileged setup it needs and should not execute the target script with controller privileges.
-6. **Clean up reliably.** BPF links, maps, cgroups, and child processes must be handled on all exit paths.
-7. **Be precise in reporting.** Distinguish detected, evaluated, allowed, denied, and unsupported states.
-8. **Document coverage.** Every monitoring or enforcement feature must state what it covers and what it does not cover.
-9. **Test real behaviour.** A successful compile is not a runtime test; a successful attach is not an enforcement test.
-10. **Avoid unsupported guarantees.** KernelGuard is not a replacement for a security boundary such as a properly configured VM.
-
-## Troubleshooting
-
-### Clang cannot find a BPF target
-
-Check the installed target list:
-
-```bash
-clang --print-targets | grep -i bpf
-```
-
-The compiler must expose a BPF target before attempting to compile eBPF objects.
-
-### Kernel BTF is unavailable
-
-Check:
-
-```bash
-test -r /sys/kernel/btf/vmlinux && echo "BTF available"
-```
-
-CO-RE workflows generally require suitable BTF information from the running kernel. Do not assume every Linux kernel or WSL build provides it.
-
-### BPF loading returns permission errors
-
-Check effective privileges and kernel feature availability. Elevated privileges are not a substitute for a missing kernel program type or disabled kernel configuration option.
-
-### BCC cannot find kernel headers
-
-BCC commonly needs headers matching the running kernel. In the tested WSL setup, the expected headers path and kheaders module were unavailable. The tested CO-RE/libbpf route avoided that particular build dependency for the minimal tracepoint program.
-
-### cgroup v2 has no controllers
-
-Inspect the actual mount and controller files. An empty controller list means expected resource controllers are not exposed through that hierarchy; it does not by itself establish whether every cgroup BPF attachment is impossible. Test the exact operation required by the feature.
-
-## Current status
-
-| Area | Status |
-|---|---|
-| GitHub repository created and connected | Complete |
-| `shravan-work` development branch | Confirmed |
-| Ubuntu 24.04 on WSL2 | Installed |
-| Clang/LLVM BPF target | Verified |
-| Kernel BTF and CO-RE header | Verified |
-| Minimal CO-RE eBPF compilation | Passed |
-| libbpf loader compilation | Passed |
-| eBPF kernel loading | Passed |
-| execve tracepoint attachment | Passed |
-| Harmless process execution during attachment | Passed |
-| Clean detach and loader exit | Passed |
-| Event collection and decoding | Not implemented |
-| cgroup creation and BPF attachment | Not yet verified |
-| Network enforcement | Not implemented |
-| Filesystem enforcement | Not implemented |
-| Python controller and CLI | Not implemented |
-| Automated project test suite | Not implemented |
-
-## Development principle
-
-KernelGuard will be built incrementally, with each component integrated and tested against the real environment. Documentation and status tables will be updated as evidence changes. The project will prefer an explicitly documented platform limitation over a feature that only appears to work in a demonstration.
+**KernelGuard — Building a verifiable Linux runtime security monitor, one tested component at a time.**
