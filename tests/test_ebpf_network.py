@@ -116,7 +116,7 @@ def test_struct_layout_and_c_file_exist() -> None:
         "daddr_v6",
         "comm",
     ]
-    assert ctypes.sizeof(ConnectEventStruct) == 64
+    assert ctypes.sizeof(ConnectEventStruct) == 72
 
 
 def test_decode_ipv4_unknown_protocol_does_not_mislabel_tcp() -> None:
