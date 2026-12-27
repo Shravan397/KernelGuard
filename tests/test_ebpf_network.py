@@ -1,4 +1,4 @@
-"""Unit and integration tests for eBPF network connection monitoring."""
+﻿"""Unit and integration tests for eBPF network connection-attempt monitoring."""
 
 from __future__ import annotations
 
@@ -26,6 +26,9 @@ from kernelguard.monitoring.network import (
     AF_INET,
     AF_INET6,
     DEFAULT_BPF_SOURCE,
+    PROTO_TCP,
+    PROTO_UDP,
+    PROTO_UNKNOWN,
     TASK_COMM_LEN,
     ConnectEventStruct,
     MonitorError,
@@ -51,6 +54,7 @@ def _make_ipv4_event(
     gid: int = 1000,
     ip: str = "142.250.183.14",
     port: int = 443,
+    protocol: int = PROTO_UNKNOWN,
     comm: bytes = b"curl",
 ) -> ConnectEventStruct:
     event = ConnectEventStruct()
@@ -61,6 +65,7 @@ def _make_ipv4_event(
     event.gid = gid
     event.family = AF_INET
     event.port = port
+    event.protocol = protocol
     raw_ip = ipaddress.IPv4Address(ip).packed
     event.daddr_v4 = (ctypes.c_uint8 * 4)(*raw_ip)
     event.comm = comm[:TASK_COMM_LEN]
@@ -76,6 +81,7 @@ def _make_ipv6_event(
     gid: int = 0,
     ip: str = "::1",
     port: int = 8080,
+    protocol: int = PROTO_UNKNOWN,
     comm: bytes = b"python3",
 ) -> ConnectEventStruct:
     event = ConnectEventStruct()
@@ -86,13 +92,11 @@ def _make_ipv6_event(
     event.gid = gid
     event.family = AF_INET6
     event.port = port
+    event.protocol = protocol
     raw_ip = ipaddress.IPv6Address(ip).packed
     event.daddr_v6 = (ctypes.c_uint8 * 16)(*raw_ip)
     event.comm = comm[:TASK_COMM_LEN]
     return event
-
-
-# --- A. Event decoding tests ---
 
 
 def test_struct_layout_and_c_file_exist() -> None:
@@ -106,15 +110,17 @@ def test_struct_layout_and_c_file_exist() -> None:
         "gid",
         "family",
         "port",
+        "protocol",
+        "reserved",
         "daddr_v4",
         "daddr_v6",
         "comm",
     ]
-    assert ctypes.sizeof(ConnectEventStruct) >= 8 + (4 * 4) + 2 + 2 + 4 + 16 + 16
+    assert ctypes.sizeof(ConnectEventStruct) == 64
 
 
-def test_decode_ipv4_event_and_serialize() -> None:
-    fixed_time = datetime(2026, 12, 25, 12, 0, 0, tzinfo=UTC)
+def test_decode_ipv4_unknown_protocol_does_not_mislabel_tcp() -> None:
+    fixed_time = datetime(2026, 12, 27, 12, 0, 0, tzinfo=UTC)
     raw = _make_ipv4_event(ip="142.250.183.14", port=443, pid=42, tgid=41)
     event = decode_network_event(bytes(raw), event_time=fixed_time)
 
@@ -129,28 +135,39 @@ def test_decode_ipv4_event_and_serialize() -> None:
     assert event.uid == 1000
     assert event.gid == 1000
     assert event.comm == "curl"
-    assert event.target == "tcp://142.250.183.14:443"
+    assert event.target == "connect://142.250.183.14:443"
 
     payload = json.loads(serialize_event(event))
     assert payload["event_type"] == "network_connect"
     assert payload["source"] == "tracepoint"
     assert payload["disposition"] == "observed"
-    assert payload["target"] == "tcp://142.250.183.14:443"
+    assert payload["target"] == "connect://142.250.183.14:443"
+
+
+def test_decode_tcp_and_udp_protocol_classification() -> None:
+    fixed_time = datetime(2026, 12, 27, 12, 1, 0, tzinfo=UTC)
+    tcp_event = decode_network_event(
+        _make_ipv4_event(ip="1.1.1.1", port=443, protocol=PROTO_TCP),
+        event_time=fixed_time,
+    )
+    udp_event = decode_network_event(
+        _make_ipv4_event(ip="8.8.8.8", port=53, protocol=PROTO_UDP),
+        event_time=fixed_time,
+    )
+    assert tcp_event.target == "tcp://1.1.1.1:443"
+    assert udp_event.target == "udp://8.8.8.8:53"
 
 
 def test_decode_ipv6_event() -> None:
-    fixed_time = datetime(2026, 12, 25, 12, 5, 0, tzinfo=UTC)
-    raw = _make_ipv6_event(ip="2001:db8::1", port=8443)
+    fixed_time = datetime(2026, 12, 27, 12, 5, 0, tzinfo=UTC)
+    raw = _make_ipv6_event(ip="2001:db8::1", port=8443, protocol=PROTO_UNKNOWN)
     event = decode_network_event(raw, event_time=fixed_time)
 
     assert event.event_type is EventType.NETWORK_CONNECT
-    assert event.target == "tcp://[2001:db8::1]:8443"
+    assert event.target == "connect://[2001:db8::1]:8443"
     assert event.comm == "python3"
     assert event.uid == 0
     assert event.gid == 0
-
-
-# --- B. Invalid-data tests ---
 
 
 def test_decode_rejects_short_or_empty_buffer() -> None:
@@ -160,11 +177,15 @@ def test_decode_rejects_short_or_empty_buffer() -> None:
         decode_network_event(b"\x00" * 8)
 
 
-def test_decode_rejects_unsupported_family_and_invalid_port() -> None:
+def test_decode_rejects_unsupported_family_protocol_and_port() -> None:
     bad_family = _make_ipv4_event()
     bad_family.family = 999
     with pytest.raises(ValueError, match="Unsupported address family"):
         decode_network_event(bad_family)
+
+    bad_proto = _make_ipv4_event(protocol=99)
+    with pytest.raises(ValueError, match="Unsupported socket protocol"):
+        decode_network_event(bad_proto)
 
     bad_port = _make_ipv4_event(port=0)
     with pytest.raises(ValueError, match="Invalid destination port"):
@@ -180,9 +201,6 @@ def test_decode_rejects_invalid_pid() -> None:
     bad_pid = _make_ipv4_event(pid=0)
     with pytest.raises(ValueError, match="pid must be positive"):
         decode_network_event(bad_pid)
-
-
-# --- C. Monitor lifecycle tests ---
 
 
 def test_bcc_initialization_failure_raises_monitor_error() -> None:
@@ -256,15 +274,12 @@ def test_callback_delivery_decode_error_and_repeated_stop() -> None:
         assert monitor.is_running
         monitor.poll(timeout_ms=10)
 
-    monitor.stop()  # repeated cleanup must be safe
+    monitor.stop()
     assert not monitor.is_running
     assert state["cleaned"] == 1
     assert len(captured) == 1
-    assert captured[0].target == "tcp://127.0.0.1:9000"
+    assert captured[0].target == "connect://127.0.0.1:9000"
     assert len(monitor.errors) == 1
-
-
-# --- D. Real kernel integration test ---
 
 
 @pytest.mark.skipif(
@@ -293,7 +308,7 @@ def test_real_linux_tcp_connect_capture() -> None:
     server_thread.start()
 
     captured: list[KernelEvent] = []
-    expected_target = f"tcp://{host}:{port}"
+    expected_suffix = f"{host}:{port}"
 
     try:
         with NetworkConnectMonitor(on_event=captured.append) as monitor:
@@ -301,15 +316,15 @@ def test_real_linux_tcp_connect_capture() -> None:
                 pass
             deadline = time.monotonic() + 3.0
             while time.monotonic() < deadline and not any(
-                ev.target == expected_target for ev in captured
+                ev.target.endswith(expected_suffix) for ev in captured
             ):
                 monitor.poll(timeout_ms=100)
     finally:
         server.close()
 
-    matches = [ev for ev in captured if ev.target == expected_target]
+    matches = [ev for ev in captured if ev.target.endswith(expected_suffix)]
     assert matches, (
-        f"Did not capture connect event for {expected_target}; "
+        f"Did not capture connect event for {expected_suffix}; "
         f"got {len(captured)} events."
     )
     event = matches[0]

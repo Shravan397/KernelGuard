@@ -1,6 +1,10 @@
-﻿// KernelGuard eBPF outbound network connection monitor (BCC).
+﻿// KernelGuard eBPF outbound network connection-attempt monitor (BCC).
 // Attaches to tracepoint syscalls:sys_enter_connect and sends events
 // to userspace via a BCC perf buffer.
+//
+// Note: sys_enter_connect observes a connect() syscall *attempt*. It does not
+// prove the connection succeeded, nor does it directly expose socket protocol
+// (TCP vs UDP) in the tracepoint arguments.
 
 #include <uapi/linux/in.h>
 #include <uapi/linux/in6.h>
@@ -18,6 +22,8 @@ struct connect_event_t {
     u32 gid;
     u16 family;
     u16 port;
+    u8 protocol;   /* 0 = unknown, 6 = TCP (IPPROTO_TCP), 17 = UDP (IPPROTO_UDP) */
+    u8 reserved[3];
     u8 daddr_v4[4];
     u8 daddr_v6[16];
     char comm[TASK_COMM_LEN];
@@ -45,6 +51,7 @@ TRACEPOINT_PROBE(syscalls, sys_enter_connect)
     }
 
     event.family = family;
+    event.protocol = 0; /* Protocol cannot be safely inferred from tracepoint args alone */
 
     if (family == AF_INET) {
         struct sockaddr_in sin = {};

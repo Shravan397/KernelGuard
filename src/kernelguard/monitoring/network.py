@@ -1,4 +1,4 @@
-﻿"""eBPF outbound network connection monitor using BCC and sys_enter_connect."""
+﻿"""eBPF outbound network connection-attempt monitor using BCC and sys_enter_connect."""
 
 from __future__ import annotations
 
@@ -32,6 +32,16 @@ DEFAULT_BPF_SOURCE = (
 AF_INET = int(socket.AF_INET)
 AF_INET6 = int(socket.AF_INET6)
 
+PROTO_UNKNOWN = 0
+PROTO_TCP = 6
+PROTO_UDP = 17
+
+_PROTOCOL_SCHEMES = {
+    PROTO_UNKNOWN: "connect",
+    PROTO_TCP: "tcp",
+    PROTO_UDP: "udp",
+}
+
 
 class MonitorError(RuntimeError):
     """Raised when the eBPF network monitor cannot initialize or run."""
@@ -48,6 +58,8 @@ class ConnectEventStruct(ctypes.Structure):
         ("gid", ctypes.c_uint32),
         ("family", ctypes.c_uint16),
         ("port", ctypes.c_uint16),
+        ("protocol", ctypes.c_uint8),
+        ("reserved", ctypes.c_uint8 * 3),
         ("daddr_v4", ctypes.c_uint8 * 4),
         ("daddr_v6", ctypes.c_uint8 * 16),
         ("comm", ctypes.c_char * TASK_COMM_LEN),
@@ -68,20 +80,25 @@ def _monotonic_ns_to_utc(timestamp_ns: int) -> datetime:
 
 
 def _format_destination(struct_event: ConnectEventStruct) -> str:
-    """Format an AF_INET or AF_INET6 destination into a target string."""
+    """Format an AF_INET or AF_INET6 destination attempt without mislabeling protocol."""
     family = int(struct_event.family)
     port = int(struct_event.port)
+    protocol = int(struct_event.protocol)
 
     if port <= 0 or port > 65535:
         raise ValueError(f"Invalid destination port: {port}.")
 
+    scheme = _PROTOCOL_SCHEMES.get(protocol)
+    if scheme is None:
+        raise ValueError(f"Unsupported socket protocol: {protocol}.")
+
     if family == AF_INET:
         addr = ipaddress.IPv4Address(bytes(struct_event.daddr_v4))
-        return f"tcp://{addr}:{port}"
+        return f"{scheme}://{addr}:{port}"
 
     if family == AF_INET6:
         addr = ipaddress.IPv6Address(bytes(struct_event.daddr_v6))
-        return f"tcp://[{addr}]:{port}"
+        return f"{scheme}://[{addr}]:{port}"
 
     raise ValueError(f"Unsupported address family: {family}.")
 
@@ -91,7 +108,7 @@ def decode_network_event(
     *,
     event_time: datetime | None = None,
 ) -> KernelEvent:
-    """Convert a raw C connect event into a validated KernelEvent."""
+    """Convert a raw C connect-attempt event into a validated KernelEvent."""
     if isinstance(raw_event, (bytes, bytearray)):
         expected = ctypes.sizeof(ConnectEventStruct)
         if len(raw_event) < expected:
@@ -128,7 +145,7 @@ def decode_network_event(
 
 
 class NetworkConnectMonitor:
-    """Capture real Linux outbound network connections via eBPF and BCC."""
+    """Observe Linux outbound connect() syscall attempts via eBPF and BCC."""
 
     def __init__(
         self,
