@@ -9,6 +9,7 @@ import pytest
 from kernelguard.events.models import EventType, KernelEvent
 from kernelguard.policy.engine import PolicyDecision, evaluate_event
 from kernelguard.policy.models import (
+    FilesystemRule,
     NetworkRule,
     PolicyAction,
     ProcessRule,
@@ -38,6 +39,7 @@ def make_policy(
     process_rules: tuple[ProcessRule, ...] = (),
     network_rules: tuple[NetworkRule, ...] = (),
     default_action: PolicyAction = PolicyAction.DENY,
+    filesystem_rules: tuple[FilesystemRule, ...] = (),
 ) -> SandboxPolicy:
     """Build a valid sandbox policy for tests."""
     return SandboxPolicy(
@@ -45,6 +47,7 @@ def make_policy(
         default_action=default_action,
         process_rules=process_rules,
         network_rules=network_rules,
+        filesystem_rules=filesystem_rules,
     )
 
 
@@ -265,6 +268,130 @@ def test_empty_network_rules_use_default() -> None:
     assert decision.used_default is True
 
 
+@pytest.mark.parametrize("action", list(PolicyAction))
+def test_matching_filesystem_rule_returns_its_action(
+    action: PolicyAction,
+) -> None:
+    rule = FilesystemRule("/tmp/app/data.txt", action)
+
+    decision = evaluate_event(
+        make_event("/tmp/app/data.txt", EventType.FILE_WRITE),
+        make_policy(filesystem_rules=(rule,)),
+    )
+
+    assert decision.action is action
+    assert decision.matched_rule is rule
+    assert decision.used_default is False
+
+
+def test_filesystem_directory_rule_matches_descendants() -> None:
+    rule = FilesystemRule("/tmp/app", PolicyAction.ALLOW)
+
+    decision = evaluate_event(
+        make_event("/tmp/app/logs/output.txt", EventType.FILE_WRITE),
+        make_policy(filesystem_rules=(rule,)),
+    )
+
+    assert decision.action is PolicyAction.ALLOW
+    assert decision.matched_rule is rule
+    assert decision.used_default is False
+
+
+def test_filesystem_rule_does_not_match_similar_path_prefix() -> None:
+    rule = FilesystemRule("/tmp/app", PolicyAction.ALLOW)
+
+    decision = evaluate_event(
+        make_event("/tmp/application/data.txt", EventType.FILE_WRITE),
+        make_policy(filesystem_rules=(rule,)),
+    )
+
+    assert decision.action is PolicyAction.DENY
+    assert decision.matched_rule is None
+    assert decision.used_default is True
+
+
+def test_first_matching_filesystem_rule_wins() -> None:
+    first = FilesystemRule("/tmp/app", PolicyAction.ALLOW)
+    second = FilesystemRule("/tmp/app", PolicyAction.DENY)
+
+    decision = evaluate_event(
+        make_event("/tmp/app/data.txt", EventType.FILE_WRITE),
+        make_policy(filesystem_rules=(first, second)),
+    )
+
+    assert decision.action is PolicyAction.ALLOW
+    assert decision.matched_rule is first
+
+
+def test_unmatched_filesystem_path_uses_default_action() -> None:
+    rule = FilesystemRule("/var/log/app", PolicyAction.ALLOW)
+
+    decision = evaluate_event(
+        make_event("/tmp/output.txt", EventType.FILE_WRITE),
+        make_policy(filesystem_rules=(rule,)),
+    )
+
+    assert decision.action is PolicyAction.DENY
+    assert decision.matched_rule is None
+    assert decision.used_default is True
+
+
+def test_custom_filesystem_default_action_is_respected() -> None:
+    decision = evaluate_event(
+        make_event("/tmp/unlisted.txt", EventType.FILE_WRITE),
+        make_policy(default_action=PolicyAction.ALERT),
+    )
+
+    assert decision.action is PolicyAction.ALERT
+    assert decision.used_default is True
+
+
+@pytest.mark.parametrize(
+    "target",
+    [
+        "relative/file.txt",
+        "/tmp/app/../secret.txt",
+        "/",
+    ],
+)
+def test_invalid_filesystem_target_uses_default(target: str) -> None:
+    rule = FilesystemRule("/tmp", PolicyAction.ALLOW)
+
+    decision = evaluate_event(
+        make_event(target, EventType.FILE_WRITE),
+        make_policy(filesystem_rules=(rule,)),
+    )
+
+    assert decision.action is PolicyAction.DENY
+    assert decision.matched_rule is None
+    assert decision.used_default is True
+
+
+def test_filesystem_rule_matches_exact_directory_path() -> None:
+    rule = FilesystemRule("/var/log/app", PolicyAction.AUDIT)
+
+    decision = evaluate_event(
+        make_event("/var/log/app", EventType.FILE_WRITE),
+        make_policy(filesystem_rules=(rule,)),
+    )
+
+    assert decision.action is PolicyAction.AUDIT
+    assert decision.matched_rule is rule
+
+
+def test_filesystem_evaluation_does_not_change_policy() -> None:
+    rule = FilesystemRule("/tmp/app", PolicyAction.ALLOW)
+    policy = make_policy(filesystem_rules=(rule,))
+
+    evaluate_event(
+        make_event("/tmp/app/output.txt", EventType.FILE_WRITE),
+        policy,
+    )
+
+    assert policy.filesystem_rules == (rule,)
+    assert policy.default_action is PolicyAction.DENY
+
+
 def test_invalid_event_argument_raises_type_error() -> None:
     with pytest.raises(TypeError, match="KernelEvent"):
         evaluate_event("not-an-event", make_policy())  # type: ignore[arg-type]
@@ -273,13 +400,6 @@ def test_invalid_event_argument_raises_type_error() -> None:
 def test_invalid_policy_raises_validation_error() -> None:
     with pytest.raises(PolicyValidationError, match="SandboxPolicy"):
         evaluate_event(make_event(), object())  # type: ignore[arg-type]
-
-
-def test_filesystem_events_remain_unsupported() -> None:
-    event = make_event(event_type=EventType.FILE_WRITE)
-
-    with pytest.raises(NotImplementedError):
-        evaluate_event(event, make_policy())
 
 
 def test_policy_decision_is_immutable() -> None:
